@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/pricing"
@@ -38,6 +40,8 @@ type fileState struct {
 	CostSince time.Time `json:"cost_since"`
 	// NodeSince is the first day a request named a node.
 	NodeSince string `json:"node_since,omitempty"`
+	// Nodes are the accepted node names, including those whose keys were evicted.
+	Nodes []string `json:"nodes,omitempty"`
 }
 
 type fileAccount struct {
@@ -107,11 +111,14 @@ func (a *Aggregator) Open(path string) {
 	now := a.now()
 	currentID := coreauth.RecentRequestBucketID(now)
 	today := dayOf(currentID, now.Location())
+	for _, node := range state.Nodes {
+		a.acceptNodeLocked(node)
+	}
 	for _, fsr := range state.Series {
 		if !state.Priced {
 			backfill(&fsr, state.Since)
 		}
-		s := a.seriesLocked(Key{Provider: fsr.Provider, Model: fsr.Model, Subagent: fsr.Subagent, Node: fsr.Node})
+		s := a.seriesLocked(Key{Provider: fsr.Provider, Model: fsr.Model, Subagent: fsr.Subagent, Node: a.acceptNodeLocked(fsr.Node)})
 		// IDs ahead of the clock (file written by a clock running ahead) count in the current bucket, days ahead of it today.
 		for _, b := range fsr.Buckets {
 			s.add(min(b.ID, currentID), b.Counters, currentID)
@@ -168,7 +175,7 @@ func (a *Aggregator) Flush() error {
 		a.mu.Unlock()
 		return nil
 	}
-	state := fileState{Version: fileVersion, Priced: true, Since: a.since, CostSince: a.costSince, NodeSince: a.nodeSince, Series: make([]fileSeries, 0, len(a.series))}
+	state := fileState{Version: fileVersion, Priced: true, Since: a.since, CostSince: a.costSince, NodeSince: a.nodeSince, Nodes: slices.Sorted(maps.Keys(a.nodes)), Series: make([]fileSeries, 0, len(a.series))}
 	now := a.now()
 	currentID := coreauth.RecentRequestBucketID(now)
 	firstKept := firstKeptDay(now)

@@ -52,6 +52,18 @@ func (a *Aggregator) noteNodeLocked(day string) {
 	}
 }
 
+// acceptNodeLocked returns node, or the empty node when node is new and maxNodes names are already accepted.
+func (a *Aggregator) acceptNodeLocked(node string) string {
+	if _, ok := a.nodes[node]; ok || node == "" {
+		return node
+	}
+	if len(a.nodes) >= maxNodes {
+		return ""
+	}
+	a.nodes[node] = struct{}{}
+	return node
+}
+
 // SeriesBucket is the length of one point of a usage series.
 type SeriesBucket string
 

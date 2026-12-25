@@ -2,6 +2,7 @@ package modelusage
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -240,4 +241,40 @@ func TestRangeAnswersSumNodes(t *testing.T) {
 			t.Fatalf("%s names nodes: %s", r, got)
 		}
 	}
+}
+
+func TestNodeNamesPastTheBoundCannotEvictHistory(t *testing.T) {
+	clock := &fakeClock{now: at(t, time.UTC, "2026-12-01 12:00")}
+	agg := New(clock.Now, 0)
+	agg.Add(Key{Provider: "p", Model: "history"}, tokens(7))
+	clock.Advance(24 * time.Hour)
+	agg.Add(Key{Provider: "p", Model: "history"}, tokens(5))
+	clock.Advance(24 * time.Hour)
+	for i := range 513 {
+		agg.Add(Key{Provider: "p", Model: "flood", Node: fmt.Sprintf("node-%d", i)}, tokens(1))
+	}
+
+	if total := findRow(t, agg.Snapshot(RangeTotal), "p", "history", false); total.TotalTokens != 12 || total.Requests != 2 {
+		t.Fatalf("history total %+v", total)
+	}
+	want := map[string]int64{"2026-12-01 p/history@": 7, "2026-12-02 p/history@": 5, "2026-12-03 p/flood@": 449}
+	for i := range 64 {
+		want[fmt.Sprintf("2026-12-03 p/flood@node-%d", i)] = 1
+	}
+	wantRows(t, seriesOf(t, agg, "2026-12-01", "2026-12-03", ""), want)
+}
+
+func TestAcceptedNodesOutliveEvictionAndRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	clock := &fakeClock{now: at(t, time.UTC, "2026-12-01 12:00")}
+	agg := New(clock.Now, 1) // each node's key evicts the one before
+	agg.Open(path)
+	for i := range 64 {
+		agg.Add(Key{Provider: "p", Model: "m", Node: fmt.Sprintf("node-%d", i)}, tokens(1))
+	}
+	agg = reopen(t, agg, path, clock)
+	clock.Advance(24 * time.Hour)
+	agg.Add(Key{Provider: "p", Model: "m", Node: "late"}, tokens(2))
+	agg.Add(Key{Provider: "p", Model: "m", Node: "node-0"}, tokens(4))
+	wantRows(t, seriesOf(t, agg, "2026-12-02", "2026-12-02", ""), map[string]int64{"2026-12-02 p/m@": 2, "2026-12-02 p/m@node-0": 4})
 }

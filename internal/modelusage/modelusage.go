@@ -30,6 +30,8 @@ const (
 	RetentionBuckets = 7 * 24 * 3600 / BucketSeconds
 	// DefaultMaxKeys bounds memory; past it the least recently active key is folded into the OtherName row.
 	DefaultMaxKeys = 512
+	// maxNodes bounds the distinct client-supplied node names, so they cannot fill the key cap and evict real history.
+	maxNodes = 64
 	// OtherName is provider and model of the row holding evicted keys, so no range loses counts on eviction.
 	OtherName   = "other"
 	unknownName = "unknown"
@@ -177,8 +179,9 @@ type Aggregator struct {
 	accounts map[accountKey]*account
 	// costSince starts per-account cost tracking: account cost before it is unknown, not zero.
 	costSince time.Time
-	since     time.Time // first record ever counted, the start of RangeTotal
-	nodeSince string    // first day a request named a node, empty before one did
+	since     time.Time           // first record ever counted, the start of RangeTotal
+	nodeSince string              // first day a request named a node, empty before one did
+	nodes     map[string]struct{} // accepted node names; eviction never frees a slot
 	dirty     bool
 	path      string
 
@@ -196,7 +199,7 @@ func New(now func() time.Time, maxKeys int) *Aggregator {
 	if maxKeys <= 0 {
 		maxKeys = DefaultMaxKeys
 	}
-	return &Aggregator{now: now, maxKeys: maxKeys, series: make(map[Key]*series), accounts: make(map[accountKey]*account), costSince: now()}
+	return &Aggregator{now: now, maxKeys: maxKeys, series: make(map[Key]*series), nodes: make(map[string]struct{}), accounts: make(map[accountKey]*account), costSince: now()}
 }
 
 var defaultAggregator = New(time.Now, DefaultMaxKeys)
@@ -234,6 +237,7 @@ func (a *Aggregator) add(key Key, counters Counters, authIndex string, reading *
 	defer a.mu.Unlock()
 	now := a.now()
 	currentID := coreauth.RecentRequestBucketID(now)
+	key.Node = a.acceptNodeLocked(key.Node)
 	s := a.seriesLocked(key)
 	s.add(currentID, counters, currentID)
 	today := dayOf(currentID, now.Location())

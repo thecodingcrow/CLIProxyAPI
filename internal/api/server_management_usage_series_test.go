@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	proxyconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/modelusage"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
@@ -125,5 +128,37 @@ func TestMotherboardNodeIsCountedAndNeverSentUpstream(t *testing.T) {
 	}
 	if len(got) != len(want) || got[""] != want[""] || got["mac-a"] != want["mac-a"] || got["mac-b"] != want["mac-b"] {
 		t.Fatalf("requests per node %v, want %v", got, want)
+	}
+}
+
+func TestMotherboardNodeStaysOutOfRequestLog(t *testing.T) {
+	logsDir := t.TempDir()
+	s := newTestServerWithOptions(t, WithRequestLoggerFactory(func(*proxyconfig.Config, string) logging.RequestLogger {
+		return logging.NewFileRequestLogger(true, logsDir, "", 10)
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"no-such-model"}`))
+	req.Header.Set("Authorization", "Bearer test-key")
+	req.Header.Set("X-Logged-Header", "logged-value")
+	req.Header.Set("X-Motherboard-Node", "secret-node-name")
+	s.engine.ServeHTTP(httptest.NewRecorder(), req)
+
+	files, err := filepath.Glob(filepath.Join(logsDir, "*.log"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no request log written: %v", err)
+	}
+	var logged strings.Builder
+	for _, file := range files {
+		raw, errRead := os.ReadFile(file)
+		if errRead != nil {
+			t.Fatal(errRead)
+		}
+		logged.Write(raw)
+	}
+	text := strings.ToLower(logged.String())
+	if !strings.Contains(text, "x-logged-header: logged-value") {
+		t.Fatalf("request headers not logged:\n%s", text)
+	}
+	if strings.Contains(text, "x-motherboard-node") || strings.Contains(text, "secret-node-name") {
+		t.Fatalf("node header reached the request log:\n%s", text)
 	}
 }

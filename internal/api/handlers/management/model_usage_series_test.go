@@ -24,11 +24,16 @@ func TestModelUsageSeriesMatchesContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agg := modelusage.New(func() time.Time { return time.Date(2026, 12, 25, 10, 0, 0, 0, loc) }, 0)
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, loc)
+	agg := modelusage.New(func() time.Time { return now }, 0)
 	counters := func(n int64) modelusage.Counters {
 		return modelusage.Counters{Requests: n, InputTokens: 1000 * n, OutputTokens: 200 * n, CachedTokens: 600 * n,
 			CacheWriteTokens: 100 * n, ReasoningTokens: 50 * n, TotalTokens: 1200 * n, CostUSDMicros: 7500 * n}
 	}
+	partial := counters(6)
+	partial.CostPartial = true
+	agg.Add(modelusage.Key{Provider: "claude", Model: "claude-opus-5-6"}, partial)
+	now = now.AddDate(0, 0, 7)
 	const laptop, mini = "macbook-pro", "mac-mini"
 	agg.Add(modelusage.Key{Provider: "claude", Model: "claude-opus-5-6", Node: laptop}, counters(4))
 	agg.Add(modelusage.Key{Provider: "claude", Model: "claude-opus-5-6", Node: laptop, Subagent: true}, counters(3))

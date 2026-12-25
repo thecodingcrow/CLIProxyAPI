@@ -155,7 +155,7 @@ Persistence: the counters are written as JSON to `model-usage.state` in `WRITABL
 - `points[]`: `start` (a date, or an RFC3339 hour for `bucket=hour`) and `rows[]`, ascending. A day or hour without usage is left out.
 - `rows[]`: `provider`, `model`, `subagent`, `node` (empty when none was named) and the counters of the model usage rows, plus `cache_write_tokens`, `cost_usd_micros`, `unpriced_requests` and `cost_partial`.
 
-A client names its node with the request header `X-Motherboard-Node` (`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`; anything else counts as none). The server removes the header on arrival, so neither the upstream nor a request log sees it.
+A client names its node with the request header `X-Motherboard-Node` (`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`; anything else counts as none). The server removes the header on arrival, so neither the upstream nor a request log sees it. The first 64 distinct names are accepted, for good and across restarts; requests with any further name count as none.
 
 A bucket belongs to the day it starts on, as for `range=today`. Stored days keep their date when `TZ` changes later.
 
