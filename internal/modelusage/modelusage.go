@@ -30,7 +30,8 @@ const (
 	RetentionBuckets = 7 * 24 * 3600 / BucketSeconds
 	// DefaultMaxKeys bounds memory; past it the least recently active key is folded into the OtherName row.
 	DefaultMaxKeys = 512
-	// maxNodes bounds the distinct client-supplied node names, so they cannot fill the key cap and evict real history.
+	// maxNodes bounds the distinct client-supplied node names, so a flood of names on one model stays below the key cap.
+	// Keys are not bounded by it: names × models × main/subagent can still reach the cap and evict history.
 	maxNodes = 64
 	// OtherName is provider and model of the row holding evicted keys, so no range loses counts on eviction.
 	OtherName   = "other"

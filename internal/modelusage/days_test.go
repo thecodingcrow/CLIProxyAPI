@@ -243,7 +243,7 @@ func TestRangeAnswersSumNodes(t *testing.T) {
 	}
 }
 
-func TestNodeNamesPastTheBoundCannotEvictHistory(t *testing.T) {
+func TestNodeNameFloodOnOneModelKeepsOtherModelHistory(t *testing.T) {
 	clock := &fakeClock{now: at(t, time.UTC, "2026-12-01 12:00")}
 	agg := New(clock.Now, 0)
 	agg.Add(Key{Provider: "p", Model: "history"}, tokens(7))
