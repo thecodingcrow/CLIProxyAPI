@@ -24,5 +24,15 @@ func (h *Handler) GetModelUsage(c *gin.Context) {
 		p := reader.Snapshot().Pool()
 		pool = &p
 	}
-	c.JSON(http.StatusOK, modelusage.Default().SnapshotWithQuota(r, pool))
+	c.JSON(http.StatusOK, h.modelUsage.SnapshotWithQuota(r, pool))
+}
+
+// GetModelUsageSeries returns token usage per day or hour, provider, model, subagent flag and node over a date range.
+func (h *Handler) GetModelUsageSeries(c *gin.Context) {
+	q, err := modelusage.ParseSeriesQuery(c.Query("from"), c.Query("to"), c.Query("bucket"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, h.modelUsage.Series(q))
 }

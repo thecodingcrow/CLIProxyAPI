@@ -23,6 +23,8 @@ type ClientRequestMetadata struct {
 	NodeKind         string
 	IsFork           bool
 	IsCompaction     bool
+	// MotherboardNode is the validated client node name, taken from a header that never goes upstream.
+	MotherboardNode string
 }
 
 type responseStatusHolder struct {

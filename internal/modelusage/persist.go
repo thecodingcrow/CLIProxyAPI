@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/pricing"
@@ -21,7 +23,8 @@ const (
 	FileName = "model-usage.state"
 	// FlushInterval is how often a dirty aggregator is written while persistence runs.
 	FlushInterval = 60 * time.Second
-	// Cost fields are additive under version 1, so a binary without them still reads the file.
+	// Cost, node and day fields are additive under version 1, so a binary without them still reads the file:
+	// it sums the series of one key across nodes.
 	fileVersion = 1
 )
 
@@ -35,6 +38,10 @@ type fileState struct {
 	Accounts []fileAccount `json:"accounts,omitempty"`
 	// CostSince is the start of per-account cost tracking; older priced files lack it.
 	CostSince time.Time `json:"cost_since"`
+	// NodeSince is the first day a request named a node.
+	NodeSince string `json:"node_since,omitempty"`
+	// Nodes are the accepted node names, including those whose keys were evicted.
+	Nodes []string `json:"nodes,omitempty"`
 }
 
 type fileAccount struct {
@@ -56,6 +63,9 @@ type fileSeries struct {
 	LastID   int64    `json:"last_id"`
 	Total    Counters `json:"total"`
 	Buckets  []bucket `json:"buckets"`
+	Node     string   `json:"node,omitempty"`
+	// Days always covers the buckets; a file without it (older binary) seeds the days from them.
+	Days []dayCounters `json:"days,omitempty"`
 }
 
 // StatePath resolves the state file: WRITABLE_PATH when set, else the config file's directory, else "" (no persistence).
@@ -98,18 +108,33 @@ func (a *Aggregator) Open(path string) {
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	currentID := coreauth.RecentRequestBucketID(a.now())
+	now := a.now()
+	currentID := coreauth.RecentRequestBucketID(now)
+	today := dayOf(currentID, now.Location())
+	for _, node := range state.Nodes {
+		a.acceptNodeLocked(node)
+	}
 	for _, fsr := range state.Series {
 		if !state.Priced {
 			backfill(&fsr, state.Since)
 		}
-		s := a.seriesLocked(Key{Provider: fsr.Provider, Model: fsr.Model, Subagent: fsr.Subagent})
-		// IDs ahead of the clock (file written by a clock running ahead) count in the current bucket.
+		s := a.seriesLocked(Key{Provider: fsr.Provider, Model: fsr.Model, Subagent: fsr.Subagent, Node: a.acceptNodeLocked(fsr.Node)})
+		// IDs ahead of the clock (file written by a clock running ahead) count in the current bucket, days ahead of it today.
 		for _, b := range fsr.Buckets {
 			s.add(min(b.ID, currentID), b.Counters, currentID)
+			if len(fsr.Days) == 0 {
+				s.addDay(dayOf(min(b.ID, currentID), now.Location()), b.Counters)
+			}
 		}
+		for _, d := range fsr.Days {
+			s.addDay(min(d.Day, today), d.Counters)
+		}
+		s.pruneDays(firstKeptDay(now))
 		s.total.add(fsr.Total)
 		s.lastID = max(s.lastID, min(fsr.LastID, currentID))
+	}
+	if state.NodeSince != "" {
+		a.noteNodeLocked(min(state.NodeSince, today))
 	}
 	trackedSince := state.CostSince
 	for _, fa := range state.Accounts {
@@ -150,13 +175,16 @@ func (a *Aggregator) Flush() error {
 		a.mu.Unlock()
 		return nil
 	}
-	state := fileState{Version: fileVersion, Priced: true, Since: a.since, CostSince: a.costSince, Series: make([]fileSeries, 0, len(a.series))}
-	currentID := coreauth.RecentRequestBucketID(a.now())
+	state := fileState{Version: fileVersion, Priced: true, Since: a.since, CostSince: a.costSince, NodeSince: a.nodeSince, Nodes: slices.Sorted(maps.Keys(a.nodes)), Series: make([]fileSeries, 0, len(a.series))}
+	now := a.now()
+	currentID := coreauth.RecentRequestBucketID(now)
+	firstKept := firstKeptDay(now)
 	for key, s := range a.series {
 		s.prune(currentID) // idle keys get no write that would prune them
+		s.pruneDays(firstKept)
 		state.Series = append(state.Series, fileSeries{
 			Provider: key.Provider, Model: key.Model, Subagent: key.Subagent,
-			LastID: s.lastID, Total: s.total, Buckets: s.buckets,
+			LastID: s.lastID, Total: s.total, Buckets: s.buckets, Node: key.Node, Days: s.days,
 		})
 	}
 	for key, acc := range a.accounts {

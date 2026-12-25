@@ -17,6 +17,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      # Tests assert the committed catalog, so they run before the refresh replaces it.
+      - name: Test usage and management API
+        run: go test ./internal/modelusage/... ./internal/api/...
       - name: Refresh models catalog
         run: bash .github/scripts/refresh-model-catalogs.sh
       - name: Build

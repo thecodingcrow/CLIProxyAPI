@@ -99,6 +99,7 @@ retain the corresponding business operation's fields.
 | `/observability/usage/api-keys` | GET | Get API-key usage. |
 | `/observability/usage/queue` | GET | Get queued usage events. |
 | `/observability/usage/models?range=<range>` | GET | Get token usage per provider, model and subagent flag over a range; see [Model usage ranges](#model-usage-ranges). |
+| `/observability/usage/series?from=<date>&to=<date>&bucket=<bucket>` | GET | Get token usage per day or hour, provider, model, subagent flag and node; see [Usage series](#usage-series). |
 | `/credentials` | GET, POST, DELETE | List, upload, or delete credential files. |
 | `/credentials/models` | GET | Get credential models. |
 | `/credentials/quota` | GET | Get per-credential Claude OAuth plan limits (`session` = 5h, `weekly_all` = 7d, `weekly_scoped.Fable` = 7d_oi) derived from the `Anthropic-Ratelimit-Unified-*` headers of normal traffic; never calls Anthropic. `enabled` is always true. Each window comes from the newest response that reported it (`percent`, `status`, `resets_at`, `observed_at`); accounts without an observed window are `pending`. A window past its reset (without a reported reset: `observed_at` plus 5h or 7d) counts as reset, marks the account `stale` and counts as 0% used in `summary`, which averages enabled accounts. A scoped window (Fable) is capped by `weekly_all`, so `summary.scoped.<name>.used_pct` averages `max(scoped, weekly_all)` per account, and an account out of weekly quota counts as fully used even without a reading for the scope. |
@@ -119,7 +120,7 @@ retain the corresponding business operation's fields.
 
 ### Model usage ranges
 
-`GET /observability/usage/models?range=window|today|7d|total` sums usage per provider, model and subagent flag. Usage is counted in 10-minute buckets aligned to the Unix epoch.
+`GET /observability/usage/models?range=window|today|7d|total` sums usage per provider, model and subagent flag, across nodes. Usage is counted in 10-minute buckets aligned to the Unix epoch.
 
 | `range` | Covers |
 | --- | --- |
@@ -139,9 +140,24 @@ Response fields:
 - `bucket_seconds`, `generated_at` (UTC).
 - `models[]`: `provider`, `model`, `subagent`, `requests`, `failed`, `input_tokens`, `output_tokens`, `cached_tokens`, `reasoning_tokens`, `total_tokens`, summed over the range. Rows with no requests are omitted; order is `total_tokens` desc. Input includes cached tokens, output includes reasoning tokens, total = input + output.
 
-At most 512 keys are kept. Past that the least recently active key is folded, buckets and total, into a row with `provider` and `model` both `other`, so no range loses counts.
+At most 512 keys (provider, model, subagent flag, node) are kept. Past that the least recently active key is folded, buckets, days and total, into a row with `provider` and `model` both `other` and no node, so no range loses counts.
 
-Persistence: the counters are written as JSON to `model-usage.state` in `WRITABLE_PATH` when set, otherwise in the directory of the config file. The name has no `.json` extension because the config directory may also be the auth directory, where `*.json` files are loaded as credentials. Without a config path nothing is persisted. The file is loaded on start, rewritten atomically (temp file + rename) every 60 seconds when usage changed and on graceful shutdown. It holds, per key, the buckets of the last 7 days and the all-time total; older buckets are pruned, their counts stay in the total. A corrupt or unreadable file does not stop startup: it is renamed to `model-usage.state.bak`, a warning is logged and counting starts empty. The file is local even when a Postgres, git or object store backs the auth files; usage up to 60 seconds before a crash is lost.
+Persistence: the counters are written as JSON to `model-usage.state` in `WRITABLE_PATH` when set, otherwise in the directory of the config file. The name has no `.json` extension because the config directory may also be the auth directory, where `*.json` files are loaded as credentials. Without a config path nothing is persisted. The file is loaded on start, rewritten atomically (temp file + rename) every 60 seconds when usage changed and on graceful shutdown. It holds, per key, the buckets of the last 7 days, the counters of the last 400 calendar days and the all-time total; older buckets and days are pruned, their counts stay in the total. A file without day counters seeds them from its buckets on load. A corrupt or unreadable file does not stop startup: it is renamed to `model-usage.state.bak`, a warning is logged and counting starts empty. The file is local even when a Postgres, git or object store backs the auth files; usage up to 60 seconds before a crash is lost.
+
+### Usage series
+
+`GET /observability/usage/series?from=YYYY-MM-DD&to=YYYY-MM-DD&bucket=day|hour` returns usage over a date range, both dates inclusive in the server's timezone (`TZ`). `bucket` defaults to `day`. A malformed date, `to` before `from`, a range over 400 days or another `bucket` returns `400` with `{"error": "..."}`.
+
+- `bucket`, `timezone`, `from`, `to`: what the answer covers. With `bucket=hour` a `from` older than the 7 days of buckets is clamped to the day of the oldest one, which is then only partly covered.
+- `first_day`: the earliest day with a counter; absent before any usage.
+- `node_since`: the first day a request named a node; absent before one did.
+- `generated_at`: RFC3339 in the server's timezone.
+- `points[]`: `start` (a date, or an RFC3339 hour for `bucket=hour`) and `rows[]`, ascending. A day or hour without usage is left out.
+- `rows[]`: `provider`, `model`, `subagent`, `node` (empty when none was named) and the counters of the model usage rows, plus `cache_write_tokens`, `cost_usd_micros`, `unpriced_requests` and `cost_partial`.
+
+A client names its node with the request header `X-Motherboard-Node` (`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`; anything else counts as none). The server removes the header on arrival, so neither the upstream nor a request log sees it. The first 64 distinct names are accepted, for good and across restarts; requests with any further name count as none.
+
+A bucket belongs to the day it starts on, as for `range=today`. Stored days keep their date when `TZ` changes later.
 
 ## OAuth
 
