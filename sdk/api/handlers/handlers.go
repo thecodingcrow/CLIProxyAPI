@@ -611,6 +611,7 @@ func (h *BaseAPIHandler) GetContextWithCancel(handler interfaces.APIHandler, c *
 			UserAgent:        strings.TrimSpace(c.Request.UserAgent()),
 			SessionID:        sessionID,
 			ParentSessionID:  parentSessionID,
+			MotherboardNode:  logging.GetClientRequestMetadata(requestCtx).MotherboardNode,
 		})
 	}
 	newCtx = logging.WithResponseStatusHolder(newCtx)

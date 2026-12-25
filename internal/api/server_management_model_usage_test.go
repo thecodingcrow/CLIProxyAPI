@@ -16,7 +16,9 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/modelusage"
 )
 
-func TestManagementV8ModelUsageRoute(t *testing.T) {
+// newManagementTestServer serves the management routes under the key test-password.
+func newManagementTestServer(t *testing.T) *Server {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte("port: 8317\nremote-management: {secret-key: test-password}\n"), 0600); err != nil {
@@ -31,6 +33,11 @@ func TestManagementV8ModelUsageRoute(t *testing.T) {
 	s := &Server{cfg: cfg, engine: gin.New(), mgmt: h}
 	s.managementRoutesEnabled.Store(true)
 	s.registerManagementRoutes()
+	return s
+}
+
+func TestManagementV8ModelUsageRoute(t *testing.T) {
+	s := newManagementTestServer(t)
 
 	// Provider unique to this test: the default aggregator is process-wide.
 	const provider = "route-test-provider"

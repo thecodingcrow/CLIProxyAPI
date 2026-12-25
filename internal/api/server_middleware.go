@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -38,6 +39,25 @@ const (
 	exampleAPIKeyManagementPath = "/management.html"
 	exampleAPIKeyManagementURL  = "/management.html?safe-mode=configure"
 )
+
+const motherboardNodeHeader = "X-Motherboard-Node"
+
+var motherboardNodePattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// motherboardNodeMiddleware moves the node header into the request context for usage counting.
+// It deletes the header even when invalid: the upstream, request logs and fingerprint checks must never see it.
+func motherboardNodeMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		node := c.Request.Header.Get(motherboardNodeHeader)
+		c.Request.Header.Del(motherboardNodeHeader)
+		if motherboardNodePattern.MatchString(node) {
+			meta := logging.GetClientRequestMetadata(c.Request.Context())
+			meta.MotherboardNode = node
+			c.Request = c.Request.WithContext(logging.WithClientRequestMetadata(c.Request.Context(), meta))
+		}
+		c.Next()
+	}
+}
 
 func (s *Server) maxRequestBodyBytes() int64 {
 	if s == nil {
