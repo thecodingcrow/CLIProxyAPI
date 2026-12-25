@@ -23,3 +23,5 @@ jobs:
         run: |
           go build -o test-output ./cmd/server
           rm -f test-output
+      - name: Test usage and management API
+        run: go test ./internal/modelusage/... ./internal/api/...
