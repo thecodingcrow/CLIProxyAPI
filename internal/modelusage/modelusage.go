@@ -1,5 +1,6 @@
 // Package modelusage keeps per-provider/per-model token counters for the management dashboard:
-// 10-minute buckets for the last 7 days plus an all-time total per key, optionally persisted to a file.
+// 10-minute buckets for the last 7 days, calendar days for the last 400 and an all-time total per key,
+// optionally persisted to a file.
 package modelusage
 
 import (
@@ -64,6 +65,8 @@ type Key struct {
 	Provider string
 	Model    string
 	Subagent bool
+	// Node is the motherboard node the request came from, empty when it named none.
+	Node string
 }
 
 // Counters are summed per bucket and per snapshot row.
@@ -130,7 +133,8 @@ type bucket struct {
 }
 
 type series struct {
-	buckets []bucket // ascending ID, none older than RetentionBuckets
+	buckets []bucket      // ascending ID, none older than RetentionBuckets
+	days    []dayCounters // ascending Day, none older than RetentionDays; accounts keep none
 	total   Counters
 	lastID  int64
 }
@@ -174,6 +178,7 @@ type Aggregator struct {
 	// costSince starts per-account cost tracking: account cost before it is unknown, not zero.
 	costSince time.Time
 	since     time.Time // first record ever counted, the start of RangeTotal
+	nodeSince string    // first day a request named a node, empty before one did
 	dirty     bool
 	path      string
 
@@ -231,6 +236,12 @@ func (a *Aggregator) add(key Key, counters Counters, authIndex string, reading *
 	currentID := coreauth.RecentRequestBucketID(now)
 	s := a.seriesLocked(key)
 	s.add(currentID, counters, currentID)
+	today := dayOf(currentID, now.Location())
+	s.addDay(today, counters)
+	s.pruneDays(firstKeptDay(now))
+	if key.Node != "" {
+		a.noteNodeLocked(today)
+	}
 	s.total.add(counters)
 	a.addAccountCostLocked(key, counters, authIndex, currentID)
 	a.observeQuotaLocked(authIndex, reading, currentID)
@@ -276,6 +287,9 @@ func (a *Aggregator) makeRoomLocked() {
 		for _, b := range victim.buckets {
 			other.add(b.ID, b.Counters, currentID)
 		}
+		for _, d := range victim.days {
+			other.addDay(d.Day, d.Counters)
+		}
 		other.total.add(victim.total)
 	}
 }
@@ -320,21 +334,26 @@ func (a *Aggregator) SnapshotWithQuota(r Range, pool *claudequota.Pool) Snapshot
 	out.Since = since.In(now.Location()).Format(time.RFC3339)
 	out.WindowMinutes = int64(now.Sub(since).Round(time.Minute) / time.Minute)
 
+	sums := make(map[Key]Counters, len(a.series)) // summed across nodes
 	for key, s := range a.series {
-		row := Row{Provider: key.Provider, Model: key.Model, Subagent: key.Subagent}
+		key.Node = ""
+		sum := sums[key]
 		if r == RangeTotal {
-			row.Counters = s.total
+			sum.add(s.total)
 		} else {
 			for _, b := range s.buckets {
 				if b.ID >= fromID && b.ID <= currentID {
-					row.add(b.Counters)
+					sum.add(b.Counters)
 				}
 			}
 		}
-		if row.Requests == 0 {
+		sums[key] = sum
+	}
+	for key, sum := range sums {
+		if sum.Requests == 0 {
 			continue
 		}
-		out.Models = append(out.Models, row)
+		out.Models = append(out.Models, Row{Provider: key.Provider, Model: key.Model, Subagent: key.Subagent, Counters: sum})
 	}
 	out.Quota = a.quotaLocked(pool, currentID, out.Models)
 	sort.Slice(out.Models, func(i, j int) bool {
@@ -426,7 +445,7 @@ func fromRecord(ctx context.Context, record coreusage.Record, now time.Time) (Ke
 	if failed {
 		counters.Failed = 1
 	}
-	return Key{Provider: provider, Model: model, Subagent: parentSessionID != ""}, counters
+	return Key{Provider: provider, Model: model, Subagent: parentSessionID != "", Node: clientRequestMetadata.MotherboardNode}, counters
 }
 
 // requestCost prices only a complete breakdown with tokens; anything else carries no price, never a guess.
